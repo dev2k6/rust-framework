@@ -41,7 +41,19 @@ async fn testing_applications_fill_unset_defaults_with_their_own_key() {
 
     assert!(app.config().app.debug);
     assert_eq!(app.config().app.base_path, dir);
+    assert_eq!(
+        app.config().hashing.driver,
+        laravel::config::hashing::HashDriver::Bcrypt
+    );
     assert_eq!(app.config().hashing.rounds, 4);
+    assert_eq!(
+        app.config().hashing.argon2,
+        laravel::config::hashing::Argon2 {
+            memory: 64,
+            time: 1,
+            threads: 1,
+        }
+    );
     assert_ne!(app.config().app.key, other.config().app.key);
     app.get("/remember").await.assert_ok();
 }
