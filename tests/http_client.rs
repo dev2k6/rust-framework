@@ -1480,6 +1480,84 @@ async fn streamed_error_statuses_survive_stalled_broken_and_large_bodies() {
     .await;
 }
 
+#[tokio::test]
+async fn streamed_error_diagnostics_respect_the_remaining_attempt_timeout() {
+    let stalled_body = || {
+        let chunks = futures_util::stream::unfold(true, |first| async move {
+            if first {
+                Some((Ok::<_, std::convert::Infallible>(Bytes::from_static(b"first\n")), false))
+            } else {
+                std::future::pending::<()>().await;
+                None
+            }
+        });
+        axum::body::Body::from_stream(chunks)
+    };
+    let url = serve(
+        axum::Router::new()
+            .route(
+                "/stalled-error",
+                get(move || async move { (StatusCode::SERVICE_UNAVAILABLE, stalled_body()) }),
+            )
+            .route(
+                "/slow-headers-stalled-error",
+                get(move || async move {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    (StatusCode::SERVICE_UNAVAILABLE, stalled_body())
+                }),
+            ),
+    )
+    .await;
+    let app = application();
+    app.scope(async || {
+        let error = tokio::time::timeout(
+            Duration::from_secs(1),
+            client::get(format!("{url}/stalled-error"))
+                .timeout(0.seconds())
+                .total_timeout(200.milliseconds())
+                .ensure_successful()
+                .stream(),
+        )
+        .await
+        .expect("a zero per-attempt timeout still honors total_timeout")
+        .unwrap_err();
+        let response = error.response().expect("the status survives a stalled body");
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.text(), "first\n");
+
+        let error = tokio::time::timeout(
+            Duration::from_secs(1),
+            client::get(format!("{url}/stalled-error"))
+                .total_timeout(200.milliseconds())
+                .ensure_successful()
+                .stream(),
+        )
+        .await
+        .expect("total_timeout clips the default timeout during diagnostic reads")
+        .unwrap_err();
+        let response = error.response().expect("the status survives a stalled body");
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.text(), "first\n");
+
+        let started = std::time::Instant::now();
+        let error = client::get(format!("{url}/slow-headers-stalled-error"))
+            .timeout(400.milliseconds())
+            .ensure_successful()
+            .stream()
+            .await
+            .unwrap_err();
+        let response = error.response().expect("the status survives a stalled body");
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.text(), "first\n");
+        assert!(
+            started.elapsed() < Duration::from_millis(550),
+            "diagnostic reading shares the attempt timeout instead of starting a fresh one: {:?}",
+            started.elapsed()
+        );
+    })
+    .await;
+}
+
 async fn relay() -> laravel::Result<EventStream> {
     let events = client::post("https://api.openai.com/v1/chat/completions")
         .token("test-key")

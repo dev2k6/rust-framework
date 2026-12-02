@@ -188,7 +188,12 @@ impl Prepared {
             }
         };
         let outcome = match outcome {
-            Ok(response) if self.streaming && self.rejects(&response) => Ok(diagnostic(response).await),
+            Ok(response) if self.streaming && self.rejects(&response) => {
+                let deadline = Some(limit)
+                    .filter(|limit| !limit.is_zero())
+                    .and_then(|limit| started.checked_add(limit));
+                Ok(diagnostic(response, deadline).await)
+            }
             outcome => outcome,
         };
         if let Some((recording, sent)) = sent {
@@ -251,26 +256,34 @@ impl Prepared {
 }
 
 /// Read enough of a rejected streamed response's body to explain the failure.
-async fn diagnostic(mut response: StreamedResponse) -> StreamedResponse {
+async fn diagnostic(mut response: StreamedResponse, deadline: Option<Instant>) -> StreamedResponse {
     response.body = match response.body {
         Body::Read(mut body) => {
             body.truncate(ERROR_BODY_LIMIT);
             Body::Read(body)
         }
-        Body::Network(mut network, idle, _span) => {
+        Body::Network(mut network, _, _) => {
             let mut body = BytesMut::new();
-            // A diagnostic body mustn't hide a known status, or grow without a bound...
-            let _ = within(idle, &response.url, async {
-                while body.len() < ERROR_BODY_LIMIT {
-                    let Some(chunk) = network.chunk().await? else {
-                        break;
-                    };
-                    let length = chunk.len().min(ERROR_BODY_LIMIT - body.len());
-                    body.extend_from_slice(&chunk[..length]);
-                }
-                Ok(())
-            })
-            .await;
+            let remaining = match deadline {
+                None => Some(Duration::ZERO),
+                Some(deadline) => deadline
+                    .checked_duration_since(Instant::now())
+                    .filter(|remaining| !remaining.is_zero()),
+            };
+            if let Some(remaining) = remaining {
+                // A diagnostic body mustn't hide a known status, or grow without a bound...
+                let _ = within(remaining, &response.url, async {
+                    while body.len() < ERROR_BODY_LIMIT {
+                        let Some(chunk) = network.chunk().await? else {
+                            break;
+                        };
+                        let length = chunk.len().min(ERROR_BODY_LIMIT - body.len());
+                        body.extend_from_slice(&chunk[..length]);
+                    }
+                    Ok(())
+                })
+                .await;
+            }
             Body::Read(body.freeze())
         }
     };
