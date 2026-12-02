@@ -4,6 +4,10 @@ use super::*;
 const PHP_2Y: &str = "$2y$04$a00sXhTyLarJluVqJv6oIe39zZcRUDrmRAo3aeIuOn4SVlee0IjP2";
 const PHP_2B: &str = "$2b$04$abcdefghijklmnopqrstuuq8DwlpszTVmH1ckl/VPV38Vwtq3col2";
 const PHP_LONG: &str = "$2y$04$3TvZ7w7aj8oYRam51lfLJuIPRKDdK87PweCFSEONM2VjNL9cLDrB.";
+// Standard PHC vector (matching PHP's `password_hash('secret', PASSWORD_ARGON2ID, ['memory_cost' => 65536, 'time_cost' => 4, 'threads' => 1])`),
+// independently generated with OpenSSL's Argon2id implementation.
+const PHP_ARGON2ID: &str =
+    "$argon2id$v=19$m=65536,t=4,p=1$MDEyMzQ1Njc4OWFiY2RlZg$Bz3bZTnhBn2YNx9lXZ3uwg5ea4IXJrTfFrtuaVQ7yFw";
 
 #[tokio::test]
 async fn hashes_from_php_verify() {
@@ -81,7 +85,7 @@ async fn empty_malformed_and_other_hashes_never_match() {
 
 #[test]
 fn argon2id_matches_checks_version_params_and_completeness() {
-    let expected = Argon2Config {
+    let expected = Argon {
         memory: 64,
         time: 1,
         threads: 1,
@@ -102,8 +106,15 @@ fn argon2id_matches_checks_version_params_and_completeness() {
     .to_string();
 
     assert!(argon2id_matches(&valid, expected));
+    assert!(argon2id_matches(PHP_ARGON2ID, Argon::default()));
     assert!(!argon2id_matches(&old_version, expected));
     assert!(!argon2id_matches(&short_output, expected));
     assert!(!argon2id_matches("$argon2id$v=19$m=64,t=1,p=1", expected));
     assert!(!argon2id_matches(PHP_2Y, expected));
+}
+
+#[tokio::test]
+async fn php_compatible_argon2id_hash_verifies() {
+    assert!(check("secret", PHP_ARGON2ID).await);
+    assert!(!check("wrong", PHP_ARGON2ID).await);
 }

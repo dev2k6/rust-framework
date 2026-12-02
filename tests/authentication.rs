@@ -1011,11 +1011,7 @@ async fn argon2id_accepts_and_upgrades_passwords_longer_than_72_bytes_on_login()
     assert!(passphrase.len() > hash::MAX_PASSWORD_BYTES);
 
     let older = configure(&users)
-        .with_envs([
-            ("HASH_DRIVER", "argon2id"),
-            ("ARGON2_MEMORY", "64"),
-            ("ARGON2_TIME", "1"),
-        ])
+        .with_envs([("HASH_DRIVER", "argon2id"), ("ARGON_MEMORY", "64"), ("ARGON_TIME", "1")])
         .create();
     let initial_hash = older.scope(async || hash::make(&passphrase).await).await.unwrap();
     users.add("taylor@example.com", Some(initial_hash));
@@ -1023,8 +1019,8 @@ async fn argon2id_accepts_and_upgrades_passwords_longer_than_72_bytes_on_login()
     let app = configure(&users)
         .with_envs([
             ("HASH_DRIVER", "argon2id"),
-            ("ARGON2_MEMORY", "128"),
-            ("ARGON2_TIME", "2"),
+            ("ARGON_MEMORY", "128"),
+            ("ARGON_TIME", "2"),
         ])
         .create();
     let response = log_in(&app, &passphrase, false).await;
@@ -1046,9 +1042,9 @@ async fn argon2id_failed_logins_take_as_long_whether_or_not_the_account_exists()
     let app = configure(&users)
         .with_envs([
             ("HASH_DRIVER", "argon2id"),
-            ("ARGON2_MEMORY", "4096"),
-            ("ARGON2_TIME", "2"),
-            ("ARGON2_THREADS", "1"),
+            ("ARGON_MEMORY", "4096"),
+            ("ARGON_TIME", "2"),
+            ("ARGON_THREADS", "1"),
         ])
         .create();
     users.add("taylor@example.com", Some(PasswordHash::from("")));

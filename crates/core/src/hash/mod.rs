@@ -10,7 +10,7 @@ use argon2::{
 };
 use bcrypt::{HashParts, Version as BcryptVersion};
 
-use crate::config::hashing::{Argon2 as Argon2Config, HashDriver, Hashing};
+use crate::config::hashing::{Argon, Driver, Hashing};
 use crate::context::{Context, Internals};
 use crate::error::Error;
 
@@ -34,12 +34,12 @@ pub fn valid_rounds(rounds: u32) -> Result<u32, String> {
     }
 }
 
-/// Validates the Argon2id memory cost in KiB (`ARGON2_MEMORY`).
+/// Validates the Argon2id memory cost in KiB (`ARGON_MEMORY`).
 ///
 /// # Errors
 ///
 /// Fails when `memory` is below Argon2's minimum (`8` KiB).
-pub fn valid_argon2_memory(memory: u32) -> Result<u32, String> {
+pub fn valid_argon_memory(memory: u32) -> Result<u32, String> {
     if memory >= Argon2Params::MIN_M_COST {
         Ok(memory)
     } else {
@@ -50,12 +50,12 @@ pub fn valid_argon2_memory(memory: u32) -> Result<u32, String> {
     }
 }
 
-/// Validates the Argon2id iteration count (`ARGON2_TIME`).
+/// Validates the Argon2id iteration count (`ARGON_TIME`).
 ///
 /// # Errors
 ///
 /// Fails when `time` is below Argon2's minimum (`1`).
-pub fn valid_argon2_time(time: u32) -> Result<u32, String> {
+pub fn valid_argon_time(time: u32) -> Result<u32, String> {
     if time >= Argon2Params::MIN_T_COST {
         Ok(time)
     } else {
@@ -66,12 +66,12 @@ pub fn valid_argon2_time(time: u32) -> Result<u32, String> {
     }
 }
 
-/// Validates the Argon2id parallelism degree (`ARGON2_THREADS`).
+/// Validates the Argon2id parallelism degree (`ARGON_THREADS`).
 ///
 /// # Errors
 ///
 /// Fails when `threads` is outside Argon2's accepted range (`1..=16_777_215`).
-pub fn valid_argon2_threads(threads: u32) -> Result<u32, String> {
+pub fn valid_argon_threads(threads: u32) -> Result<u32, String> {
     if (Argon2Params::MIN_P_COST..=Argon2Params::MAX_P_COST).contains(&threads) {
         Ok(threads)
     } else {
@@ -90,15 +90,15 @@ pub fn valid_argon2_threads(threads: u32) -> Result<u32, String> {
 /// Fails when bcrypt's rounds or Argon2id's parameters are outside their accepted ranges.
 pub fn validate(config: &Hashing) -> Result<(), String> {
     valid_rounds(config.rounds)?;
-    valid_argon2(config.argon2)?;
+    valid_argon(config.argon)?;
 
     Ok(())
 }
 
-fn valid_argon2(config: Argon2Config) -> Result<Argon2Params, String> {
-    valid_argon2_memory(config.memory)?;
-    valid_argon2_time(config.time)?;
-    valid_argon2_threads(config.threads)?;
+fn valid_argon(config: Argon) -> Result<Argon2Params, String> {
+    valid_argon_memory(config.memory)?;
+    valid_argon_time(config.time)?;
+    valid_argon_threads(config.threads)?;
 
     let min_memory = config.threads * 8;
     if config.memory < min_memory {
@@ -129,8 +129,8 @@ pub fn max_password_bytes() -> Option<usize> {
         .unwrap_or_default();
 
     match driver {
-        HashDriver::Bcrypt => Some(MAX_PASSWORD_BYTES),
-        HashDriver::Argon2id => None,
+        Driver::Bcrypt => Some(MAX_PASSWORD_BYTES),
+        Driver::Argon2id => None,
     }
 }
 
@@ -159,7 +159,7 @@ pub async fn make(password: impl AsRef<str>) -> crate::Result<PasswordHash> {
     let password = password.as_ref();
 
     match config.driver {
-        HashDriver::Bcrypt => {
+        Driver::Bcrypt => {
             if password.len() > MAX_PASSWORD_BYTES {
                 return Err(Error::new(422, PasswordTooLong));
             }
@@ -170,8 +170,8 @@ pub async fn make(password: impl AsRef<str>) -> crate::Result<PasswordHash> {
 
             Ok(PasswordHash(parts.format_for_version(BcryptVersion::TwoY)))
         }
-        HashDriver::Argon2id => {
-            let params = valid_argon2(config.argon2).map_err(crate::error::fail)?;
+        Driver::Argon2id => {
+            let params = valid_argon(config.argon).map_err(crate::error::fail)?;
             let password = password.to_owned();
             let hash = tokio::task::spawn_blocking(move || hash_argon2id(&password, params))
                 .await?
@@ -268,8 +268,8 @@ pub fn can_rehash(password: &str, hash: impl AsRef<str>) -> bool {
     }
 
     match config.driver {
-        HashDriver::Bcrypt => password.len() <= MAX_PASSWORD_BYTES,
-        HashDriver::Argon2id => !is_bcrypt(hash) || password.len() <= MAX_PASSWORD_BYTES,
+        Driver::Bcrypt => password.len() <= MAX_PASSWORD_BYTES,
+        Driver::Argon2id => !is_bcrypt(hash) || password.len() <= MAX_PASSWORD_BYTES,
     }
 }
 
@@ -295,14 +295,14 @@ async fn waste_time(password: &str) {
     let config = hashing("laravel::auth");
 
     match config.driver {
-        HashDriver::Bcrypt => {
+        Driver::Bcrypt => {
             let rounds = config.rounds;
             let password = password.as_bytes()[..password.len().min(MAX_PASSWORD_BYTES)].to_vec();
 
             let _ = tokio::task::spawn_blocking(move || bcrypt::hash(password, rounds)).await;
         }
-        HashDriver::Argon2id => {
-            let Ok(params) = valid_argon2(config.argon2) else {
+        Driver::Argon2id => {
+            let Ok(params) = valid_argon(config.argon) else {
                 return;
             };
             let password = password.to_owned();
@@ -319,8 +319,8 @@ fn hashing(helper: &str) -> Hashing {
 
 fn needs_rehash_for(hash: &str, config: &Hashing) -> bool {
     match config.driver {
-        HashDriver::Bcrypt => bcrypt_cost(hash) != Some(config.rounds),
-        HashDriver::Argon2id => !argon2id_matches(hash, config.argon2),
+        Driver::Bcrypt => bcrypt_cost(hash) != Some(config.rounds),
+        Driver::Argon2id => !argon2id_matches(hash, config.argon),
     }
 }
 
@@ -361,7 +361,7 @@ fn verify_argon2id(password: &str, hash: &str) -> bool {
     Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok()
 }
 
-fn argon2id_matches(hash: &str, expected: Argon2Config) -> bool {
+fn argon2id_matches(hash: &str, expected: Argon) -> bool {
     if !is_argon2id(hash) {
         return false;
     }

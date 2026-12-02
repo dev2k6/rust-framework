@@ -36,16 +36,16 @@ HASH_DRIVER=argon2id
 You can also configure hashing in a config file via `laravel::config::hashing`:
 
 ```rust
-use laravel::config::hashing::{Argon2, HashDriver, Hashing};
+use laravel::config::hashing::{Argon, Driver, Hashing};
 use laravel::config::{self, Env};
 
 #[config::section]
 fn hashing(env: &Env) -> Hashing {
     Hashing {
-        driver: HashDriver::Argon2id,
-        argon2: Argon2 {
-            memory: 19_456,
-            time: 2,
+        driver: Driver::Argon2id,
+        argon: Argon {
+            memory: 65_536,
+            time: 4,
             threads: 1,
         },
         ..Hashing::from_env(env)
@@ -53,7 +53,7 @@ fn hashing(env: &Env) -> Hashing {
 }
 ```
 
-Tests using [`for_testing`](testing.md#configuring-your-tests) automatically hash with low-cost defaults (`BCRYPT_ROUNDS=4`, `ARGON2_MEMORY=64`, `ARGON2_TIME=1`, `ARGON2_THREADS=1`) to stay fast.
+Tests using [`for_testing`](testing.md#configuring-your-tests) automatically hash with low-cost defaults (`BCRYPT_ROUNDS=4`, `ARGON_MEMORY=64`, `ARGON_TIME=1`, `ARGON_THREADS=1`) to stay fast.
 
 <a name="bcrypt"></a>
 ### Bcrypt
@@ -67,16 +67,16 @@ BCRYPT_ROUNDS=12
 <a name="argon2id"></a>
 ### Argon2id
 
-Argon2id is a memory-hard algorithm recommended by OWASP for password storage. By default, Laravel uses OWASP's recommended parameters: `19456` KiB of memory (19 MiB), `2` iterations, and `1` thread of parallelism. You can tune each parameter through the environment:
+Argon2id is a memory-hard algorithm recommended by OWASP for password storage. By default, Laravel uses `65536` KiB of memory (64 MiB), `4` iterations, and `1` thread of parallelism—matching Laravel Classic's `config/hashing.php` defaults so Rust and PHP applications sharing a database agree without rehashing on every login. You can tune each parameter through the environment:
 
 ```ini
 HASH_DRIVER=argon2id
-ARGON2_MEMORY=19456
-ARGON2_TIME=2
-ARGON2_THREADS=1
+ARGON_MEMORY=65536
+ARGON_TIME=4
+ARGON_THREADS=1
 ```
 
-Memory is specified in KiB and must be at least `8 * ARGON2_THREADS`. Invalid values stop the application from starting.
+Memory is specified in KiB and must be at least `8 * ARGON_THREADS`. Invalid values stop the application from starting.
 
 <a name="basic-usage"></a>
 ## Basic usage
@@ -181,6 +181,6 @@ if hash::check(&form.password, &user.password).await {
 
 Because `hash::check` verifies both bcrypt and Argon2id hashes while `hash::needs_rehash` compares against your active `HASH_DRIVER`, you can migrate an existing application from bcrypt to Argon2id with zero downtime:
 
-1. Set `HASH_DRIVER=argon2id` (and optionally tune `ARGON2_MEMORY`, `ARGON2_TIME`, and `ARGON2_THREADS`).
+1. Set `HASH_DRIVER=argon2id` (and optionally tune `ARGON_MEMORY`, `ARGON_TIME`, and `ARGON_THREADS`).
 2. Existing users continue logging in seamlessly against their stored bcrypt hashes.
 3. On each successful `Auth::attempt`, Laravel automatically rehashes the password with Argon2id and saves the upgraded hash.

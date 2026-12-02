@@ -399,9 +399,9 @@ impl ApplicationBuilder {
     /// | --- | --- |
     /// | `APP_DEBUG` | `true` |
     /// | `APP_KEY` | A new key for each application |
-    /// | `ARGON2_MEMORY` | `64` |
-    /// | `ARGON2_THREADS` | `1` |
-    /// | `ARGON2_TIME` | `1` |
+    /// | `ARGON_MEMORY` | `64` |
+    /// | `ARGON_THREADS` | `1` |
+    /// | `ARGON_TIME` | `1` |
     /// | `BCRYPT_ROUNDS` | `4` |
     /// | `BROADCAST_CONNECTION` | `discard` |
     /// | `CACHE_STORE` | `memory` |
@@ -432,9 +432,9 @@ impl ApplicationBuilder {
         }
         env.set_fallbacks([
             ("APP_DEBUG", "true"),
-            ("ARGON2_MEMORY", "64"),
-            ("ARGON2_THREADS", "1"),
-            ("ARGON2_TIME", "1"),
+            ("ARGON_MEMORY", "64"),
+            ("ARGON_THREADS", "1"),
+            ("ARGON_TIME", "1"),
             ("BCRYPT_ROUNDS", "4"),
             ("BROADCAST_CONNECTION", "discard"),
             ("CACHE_STORE", "memory"),

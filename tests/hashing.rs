@@ -1,6 +1,6 @@
 use laravel::Application;
 use laravel::config::Env;
-use laravel::config::hashing::{Argon2, HashDriver, Hashing};
+use laravel::config::hashing::{Argon, Driver, Hashing};
 use laravel::foundation::StartupError;
 use laravel::hash::{self, PasswordHash, PasswordTooLong};
 use laravel::http::StatusCode;
@@ -15,9 +15,9 @@ fn argon2_app(memory: &str, time: &str, threads: &str) -> Application {
     Application::configure()
         .replace_env(Env::from_iter([
             ("HASH_DRIVER", "argon2id"),
-            ("ARGON2_MEMORY", memory),
-            ("ARGON2_TIME", time),
-            ("ARGON2_THREADS", threads),
+            ("ARGON_MEMORY", memory),
+            ("ARGON_TIME", time),
+            ("ARGON_THREADS", threads),
         ]))
         .create()
 }
@@ -189,15 +189,41 @@ fn rounds_default_to_12_and_must_be_ones_bcrypt_accepts() {
     }
 }
 
+#[tokio::test]
+async fn php_argon2id_vector_verifies_and_matches_default_argon_settings() {
+    // Matches PHP's `password_hash('secret', PASSWORD_ARGON2ID, ['memory_cost' => 65536, 'time_cost' => 4, 'threads' => 1])`.
+    const PHP_ARGON2ID: &str =
+        "$argon2id$v=19$m=65536,t=4,p=1$MDEyMzQ1Njc4OWFiY2RlZg$Bz3bZTnhBn2YNx9lXZ3uwg5ea4IXJrTfFrtuaVQ7yFw";
+
+    let default_argon = Application::configure()
+        .replace_env(Env::from_iter([("HASH_DRIVER", "argon2id")]))
+        .create();
+
+    default_argon
+        .scope(async || {
+            assert!(hash::check("secret", PHP_ARGON2ID).await);
+            assert!(!hash::check("wrong", PHP_ARGON2ID).await);
+            assert!(!hash::needs_rehash(PHP_ARGON2ID));
+        })
+        .await;
+
+    app("4")
+        .scope(async || {
+            assert!(hash::check("secret", PHP_ARGON2ID).await);
+            assert!(hash::needs_rehash(PHP_ARGON2ID));
+        })
+        .await;
+}
+
 #[test]
-fn driver_and_argon2_defaults_and_env_parsing_validate_inputs() {
+fn driver_and_argon_defaults_and_env_parsing_validate_inputs() {
     let default = Hashing::default();
-    assert_eq!(default.driver, HashDriver::Bcrypt);
+    assert_eq!(default.driver, Driver::Bcrypt);
     assert_eq!(
-        default.argon2,
-        Argon2 {
-            memory: 19_456,
-            time: 2,
+        default.argon,
+        Argon {
+            memory: 65_536,
+            time: 4,
             threads: 1,
         }
     );
@@ -205,18 +231,18 @@ fn driver_and_argon2_defaults_and_env_parsing_validate_inputs() {
 
     let env = Env::from_iter([
         ("HASH_DRIVER", "Argon2id"),
-        ("ARGON2_MEMORY", "65536"),
-        ("ARGON2_TIME", "4"),
-        ("ARGON2_THREADS", "2"),
+        ("ARGON_MEMORY", "32768"),
+        ("ARGON_TIME", "3"),
+        ("ARGON_THREADS", "2"),
     ]);
     let parsed = Hashing::from_env(&env);
     assert!(env.validate().is_ok());
-    assert_eq!(parsed.driver, HashDriver::Argon2id);
+    assert_eq!(parsed.driver, Driver::Argon2id);
     assert_eq!(
-        parsed.argon2,
-        Argon2 {
-            memory: 65_536,
-            time: 4,
+        parsed.argon,
+        Argon {
+            memory: 32_768,
+            time: 3,
             threads: 2,
         }
     );
@@ -224,11 +250,11 @@ fn driver_and_argon2_defaults_and_env_parsing_validate_inputs() {
     for (key, value) in [
         ("HASH_DRIVER", "scrypt"),
         ("HASH_DRIVER", "argon2i"),
-        ("ARGON2_MEMORY", "7"),
-        ("ARGON2_MEMORY", "abc"),
-        ("ARGON2_TIME", "0"),
-        ("ARGON2_THREADS", "0"),
-        ("ARGON2_THREADS", "16777216"),
+        ("ARGON_MEMORY", "7"),
+        ("ARGON_MEMORY", "abc"),
+        ("ARGON_TIME", "0"),
+        ("ARGON_THREADS", "0"),
+        ("ARGON_THREADS", "16777216"),
     ] {
         let env = Env::from_iter([(key, value)]);
         let _ = Hashing::from_env(&env);
@@ -252,9 +278,9 @@ fn rounds_set_out_of_range_in_code_stop_the_application_from_starting() {
 }
 
 #[test]
-fn invalid_argon2_parameters_stop_the_application_from_starting() {
+fn invalid_argon_parameters_stop_the_application_from_starting() {
     let error = Application::configure()
-        .replace_env(Env::from_iter([("ARGON2_MEMORY", "16"), ("ARGON2_THREADS", "4")]))
+        .replace_env(Env::from_iter([("ARGON_MEMORY", "16"), ("ARGON_THREADS", "4")]))
         .try_create()
         .unwrap_err();
     assert!(matches!(error, StartupError::Hashing(_)));
@@ -262,7 +288,7 @@ fn invalid_argon2_parameters_stop_the_application_from_starting() {
 
     let error = Application::configure()
         .replace_env(Env::default())
-        .with_config(|config, _| config.hashing.argon2.time = 0)
+        .with_config(|config, _| config.hashing.argon.time = 0)
         .try_create()
         .unwrap_err();
     assert!(matches!(error, StartupError::Hashing(_)));
@@ -270,7 +296,7 @@ fn invalid_argon2_parameters_stop_the_application_from_starting() {
 
     let error = Application::configure()
         .replace_env(Env::default())
-        .with_config(|config, _| config.hashing.argon2.memory = 4)
+        .with_config(|config, _| config.hashing.argon.memory = 4)
         .try_create()
         .unwrap_err();
     assert!(matches!(error, StartupError::Hashing(_)));
