@@ -3483,6 +3483,159 @@ async fn conditional_presence_rules_compare_array_and_object_expectations_canoni
 }
 
 #[tokio::test]
+async fn struct_condition_and_contains_reject_unknown_expected_keys() {
+    #[derive(Deserialize, Validate)]
+    struct Filter {
+        code: u32,
+    }
+
+    #[derive(Deserialize, Validate)]
+    struct OptionalFilter {
+        note: Option<String>,
+    }
+
+    #[derive(Deserialize, Validate)]
+    struct MixedFilter {
+        code: u32,
+        note: Option<String>,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct ExtraKeyChecks {
+        filter: Filter,
+        #[validate(required_if(filter, json!({"code": 7, "strict": true})))]
+        req_extra_bool: Option<String>,
+        #[validate(required_if(filter, json!({"code": 7, "strict": null})))]
+        req_extra_null: Option<String>,
+        #[validate(prohibited_if(filter, json!({"code": 7, "strict": true})))]
+        proh_extra_bool: Option<String>,
+        #[validate(prohibited_if(filter, json!({"code": 7, "strict": null})))]
+        proh_extra_null: Option<String>,
+        #[validate(contains(json!({"code": 7})))]
+        items_exact: Vec<Filter>,
+        #[validate(contains(json!({"code": 7, "strict": true})))]
+        items_extra_bool: Option<Vec<Filter>>,
+        #[validate(contains(json!({"code": 7, "strict": null})))]
+        items_extra_null: Option<Vec<Filter>>,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct AllOptionalChecks {
+        filter: OptionalFilter,
+        #[validate(required_if(filter, json!({"code": 7})))]
+        req_unknown: Option<String>,
+        #[validate(required_if(filter, json!({"code": null})))]
+        req_unknown_null: Option<String>,
+        #[validate(prohibited_if(filter, json!({"code": 7})))]
+        proh_unknown: Option<String>,
+        #[validate(required_if(filter, json!({})))]
+        req_empty: Option<String>,
+        #[validate(required_if(filter, json!({"note": null})))]
+        req_known_null: Option<String>,
+        #[validate(prohibited_if(filter, json!({"note": null})))]
+        proh_known_null: Option<String>,
+        #[validate(contains(json!({"code": 7})))]
+        items_unknown: Option<Vec<OptionalFilter>>,
+        #[validate(contains(json!({}), json!({"note": null})))]
+        items_known: Vec<OptionalFilter>,
+    }
+
+    #[derive(Deserialize, Validate)]
+    #[validate(anyone)]
+    struct MixedChecks {
+        filter: MixedFilter,
+        #[validate(required_if(filter, json!({"code": 7})))]
+        req_omitted_optional: Option<String>,
+        #[validate(required_if(filter, json!({"code": 7, "note": null})))]
+        req_explicit_null_optional: Option<String>,
+        #[validate(required_if(filter, json!({"code": 7, "strict": true})))]
+        req_extra_key: Option<String>,
+        #[validate(prohibited_if(filter, json!({"code": 7, "strict": null})))]
+        proh_extra_null: Option<String>,
+    }
+
+    let app = api_app(|route: &mut Router| {
+        route.post("/extra", |Valid(_): Valid<ExtraKeyChecks>| async { "ok" });
+        route.post("/all-optional", |Valid(_): Valid<AllOptionalChecks>| async { "ok" });
+        route.post("/mixed", |Valid(_): Valid<MixedChecks>| async { "ok" });
+    });
+
+    // Extra keys (both non-null and null) must not trigger required_if or prohibited_if,
+    // and exact contains still passes.
+    app.post("/api/extra")
+        .json(json!({
+            "filter": { "code": 7 },
+            "proh_extra_bool": "allowed",
+            "proh_extra_null": "allowed",
+            "items_exact": [{ "code": 7 }]
+        }))
+        .await
+        .assert_ok();
+
+    // `contains` must reject structs that lack the extra expected key (whether non-null or null).
+    app.post("/api/extra")
+        .json(json!({
+            "filter": { "code": 7 },
+            "items_exact": [{ "code": 7 }],
+            "items_extra_bool": [{ "code": 7 }],
+            "items_extra_null": [{ "code": 7 }]
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["items_extra_bool", "items_extra_null"])
+        .assert_valid(&["items_exact", "req_extra_bool", "req_extra_null"]);
+
+    // All-optional struct `{}` must not match unknown keys, while still matching `{}` and `{"note": null}`.
+    app.post("/api/all-optional")
+        .json(json!({
+            "filter": {},
+            "proh_unknown": "allowed",
+            "proh_known_null": "blocked",
+            "items_unknown": [{}],
+            "items_known": [{}]
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["req_empty", "req_known_null", "proh_known_null", "items_unknown"])
+        .assert_valid(&["req_unknown", "req_unknown_null", "proh_unknown", "items_known"]);
+
+    app.post("/api/all-optional")
+        .json(json!({
+            "filter": {},
+            "proh_unknown": "allowed",
+            "req_empty": "present",
+            "req_known_null": "present",
+            "items_known": [{}]
+        }))
+        .await
+        .assert_ok();
+
+    // Mixed struct: omitting a known optional field or passing `null` still matches,
+    // while unknown keys (non-null or null) never match.
+    app.post("/api/mixed")
+        .json(json!({
+            "filter": { "code": 7 },
+            "proh_extra_null": "allowed"
+        }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["req_omitted_optional", "req_explicit_null_optional"])
+        .assert_valid(&["req_extra_key", "proh_extra_null"]);
+
+    app.post("/api/mixed")
+        .json(json!({
+            "filter": { "code": 7 },
+            "req_omitted_optional": "ok",
+            "req_explicit_null_optional": "ok",
+            "proh_extra_null": "allowed"
+        }))
+        .await
+        .assert_ok();
+}
+
+#[tokio::test]
 async fn text_rules_on_typed_numeric_fields_validate_canonical_decoded_text() {
     #[derive(Deserialize, Validate)]
     #[validate(anyone)]

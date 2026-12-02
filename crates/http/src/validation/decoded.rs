@@ -721,6 +721,9 @@ impl<'a> Decoded<'a> {
                     typed::deserialize_value::<Duration>(&input).ok() == Some(*actual)
                 }
                 Self::Struct(s) => {
+                    if exp_map.keys().any(|key| !s.fields.contains_key(key.as_str())) {
+                        return false;
+                    }
                     for (name, field) in &s.fields {
                         let exp_val = exp_map.get(*name).unwrap_or(&Value::Null);
                         if !field.value.matches_condition(exp_val) {
