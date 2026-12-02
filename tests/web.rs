@@ -852,10 +852,82 @@ async fn cross_site_writes_with_the_xsrf_token_are_allowed() {
 #[tokio::test]
 async fn the_xsrf_header_only_accepts_the_xsrf_cookie() {
     let app = app(Driver::Memory);
-    let page = app.get("/show").await;
+    let page = app.get("/token").await;
+    let raw = page.text();
     let session = received_cookie(&page, "laravel_session").unwrap();
 
-    for forged in ["forged", session.as_str()] {
+    assert_ne!(received_cookie(&page, "XSRF-TOKEN").as_deref(), Some(raw.as_str()));
+
+    for forged in ["", "forged", raw.as_str(), session.as_str()] {
+        cross_site(&app)
+            .with_cookies_from(&page)
+            .header("x-xsrf-token", forged)
+            .await
+            .assert_status(419);
+    }
+}
+
+#[tokio::test]
+async fn the_xsrf_header_accepts_a_plain_token_when_xsrf_cookie_encryption_is_excepted() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| configure(config, Driver::Memory))
+        .with_routing(|routing, _| {
+            routing.web(routes);
+        })
+        .with_middleware(|middleware, _| {
+            middleware.replace(laravel::cookie::EncryptCookies::except(["XSRF-TOKEN"]));
+        })
+        .create();
+    let page = app.get("/token").await;
+    let token = page.text();
+    let xsrf = received_cookie(&page, "XSRF-TOKEN").unwrap();
+
+    assert_eq!(xsrf, token);
+
+    cross_site(&app)
+        .with_cookies_from(&page)
+        .header("x-xsrf-token", &xsrf)
+        .await
+        .assert_ok();
+
+    for forged in ["", "forged"] {
+        cross_site(&app)
+            .with_cookies_from(&page)
+            .header("x-xsrf-token", forged)
+            .await
+            .assert_status(419);
+    }
+}
+
+#[tokio::test]
+async fn the_xsrf_header_accepts_a_plain_token_when_encrypt_cookies_is_removed() {
+    let app = Application::configure()
+        .replace_env(Env::default())
+        .with_config(|config, _| {
+            config.app.key = None;
+            config.session.driver = Driver::Memory;
+        })
+        .with_routing(|routing, _| {
+            routing.web(routes);
+        })
+        .with_middleware(|middleware, _| {
+            middleware.remove::<laravel::cookie::EncryptCookies>();
+        })
+        .create();
+    let page = app.get("/token").await;
+    let token = page.text();
+    let xsrf = received_cookie(&page, "XSRF-TOKEN").unwrap();
+
+    assert_eq!(xsrf, token);
+
+    cross_site(&app)
+        .with_cookies_from(&page)
+        .header("x-xsrf-token", &xsrf)
+        .await
+        .assert_ok();
+
+    for forged in ["", "forged"] {
         cross_site(&app)
             .with_cookies_from(&page)
             .header("x-xsrf-token", forged)
