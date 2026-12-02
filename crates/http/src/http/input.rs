@@ -16,34 +16,14 @@ pub type InputObject = IndexMap<String, InputValue>;
 pub struct InputNumber(Box<serde_json::value::RawValue>);
 
 impl InputNumber {
-    /// Converts a finite `f64` into an [`InputNumber`]. Returns `None` for `NaN` or infinities.
-    #[must_use]
-    pub fn from_f64(value: f64) -> Option<Self> {
+    pub(crate) fn from_f64(value: f64) -> Option<Self> {
         serde_json::Number::from_f64(value).map(Self::from)
     }
 
-    /// Returns the exact JSON text of this number.
+    /// Returns the exact JSON text of this number, such as `12.00` or `1e400`.
     #[must_use]
     pub fn as_str(&self) -> &str {
         self.0.get()
-    }
-
-    /// Returns whether this number is an integer that fits in `i64`.
-    #[must_use]
-    pub fn is_i64(&self) -> bool {
-        self.as_i64().is_some()
-    }
-
-    /// Returns whether this number is an integer that fits in `u64`.
-    #[must_use]
-    pub fn is_u64(&self) -> bool {
-        self.as_u64().is_some()
-    }
-
-    /// Returns whether this number is written with a decimal point or exponent and fits in a finite `f64`.
-    #[must_use]
-    pub fn is_f64(&self) -> bool {
-        self.0.get().bytes().any(|byte| matches!(byte, b'.' | b'e' | b'E')) && self.as_f64().is_some()
     }
 
     /// Returns this number as an `i64` if it is an integer in range.
@@ -58,15 +38,11 @@ impl InputNumber {
         self.0.get().parse().ok()
     }
 
-    /// Returns this number as an `i128` if it is an integer in range.
-    #[must_use]
-    pub fn as_i128(&self) -> Option<i128> {
+    pub(crate) fn as_i128(&self) -> Option<i128> {
         self.0.get().parse().ok()
     }
 
-    /// Returns this number as a `u128` if it is an integer in range.
-    #[must_use]
-    pub fn as_u128(&self) -> Option<u128> {
+    pub(crate) fn as_u128(&self) -> Option<u128> {
         self.0.get().parse().ok()
     }
 
@@ -76,15 +52,13 @@ impl InputNumber {
         self.0.get().parse::<f64>().ok().filter(|float| float.is_finite())
     }
 
-    /// Converts this number into a [`serde_json::Number`], or `None` if it overflows `f64`.
-    #[must_use]
-    pub fn to_json_number(&self) -> Option<serde_json::Number> {
-        serde_json::from_str(self.0.get()).ok()
+    /// Whether this number is written with a decimal point or exponent and fits in a finite `f64`.
+    pub(crate) fn is_f64(&self) -> bool {
+        self.0.get().bytes().any(|byte| matches!(byte, b'.' | b'e' | b'E')) && self.as_f64().is_some()
     }
 
     pub(crate) fn to_json(&self) -> Value {
-        self.to_json_number()
-            .map_or_else(|| Value::String(self.0.get().to_owned()), Value::Number)
+        serde_json::from_str(self.0.get()).map_or_else(|_| Value::String(self.0.get().to_owned()), Value::Number)
     }
 }
 

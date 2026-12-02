@@ -931,35 +931,17 @@ impl Compiler<'_> {
             }
             // SQLite has no containment operator, so an array needs each of its elements.
             Driver::Sqlite => {
-                let elements = match value {
-                    Value::Decimal(Some(decimal)) => {
-                        let bound = if decimal.is_integer() {
-                            match decimal.to_i64() {
-                                Some(integer) => Value::BigInteger(Some(integer)),
-                                None => Value::Double(decimal.to_f64().filter(|value| value.is_finite())),
-                            }
-                        } else {
-                            Value::Double(decimal.to_f64().filter(|value| value.is_finite()))
-                        };
-                        vec![bound]
-                    }
-                    _ => {
-                        let json = value.to_json_value()?;
-                        let elements = match json {
-                            serde_json::Value::Array(elements) => elements,
-                            element => vec![element],
-                        };
-                        elements
-                            .into_iter()
-                            .map(json_each_value)
-                            .collect::<Option<Vec<_>>>()
-                            .ok_or_else(|| {
-                                crate::error::fail(
-                                    "`json_contains` on SQLite checks only scalars and arrays of scalars",
-                                )
-                            })?
-                    }
+                let elements = match value.to_json_value()? {
+                    serde_json::Value::Array(elements) => elements,
+                    element => vec![element],
                 };
+                let elements = elements
+                    .into_iter()
+                    .map(json_each_value)
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| {
+                        crate::error::fail("`json_contains` on SQLite checks only scalars and arrays of scalars")
+                    })?;
                 // Every array contains an empty list, and nothing else does.
                 if elements.is_empty() {
                     self.sql.push_str("json_type(");
