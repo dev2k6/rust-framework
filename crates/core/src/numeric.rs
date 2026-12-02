@@ -297,7 +297,8 @@ impl<'de> Deserialize<'de> for Decimal {
             }
 
             fn visit_f64<E: de::Error>(self, value: f64) -> Result<Self::Value, E> {
-                Decimal::try_from(value).map_err(de::Error::custom)
+                // Parse the shortest text that round-trips, so JSON `19.99` isn't the float's binary expansion.
+                value.to_string().parse().map_err(de::Error::custom)
             }
         }
 
@@ -480,6 +481,21 @@ mod tests {
         assert!(set.insert(extreme_neg));
         assert!(set.insert(extreme_min));
         assert!(!set.insert(extreme_pos));
+    }
+
+    #[test]
+    fn json_numbers_deserialize_to_the_decimal_they_spell() {
+        for (json, expected) in [
+            ("19.99", "19.99"),
+            ("0.1", "0.1"),
+            ("-1234.5678", "-1234.5678"),
+            ("1e-7", "0.0000001"),
+            ("5e-324", "5e-324"),
+            ("1.7976931348623157e308", "1.7976931348623157e308"),
+        ] {
+            let decoded: Decimal = serde_json::from_str(json).unwrap();
+            assert_eq!(decoded, expected.parse::<Decimal>().unwrap(), "{json}");
+        }
     }
 
     #[test]
