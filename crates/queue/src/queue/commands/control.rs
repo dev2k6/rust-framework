@@ -160,7 +160,8 @@ fn shared_store(console: &mut Console) -> Result<Repository> {
 pub(super) struct Signals {
     queues: Vec<String>,
     keys: Vec<String>,
-    started_with: Option<Value>,
+    /// The restart signal at the worker's first successful read, or `None` before it.
+    started_with: Option<Option<Value>>,
     paused: Vec<bool>,
 }
 
@@ -170,21 +171,28 @@ pub(super) enum Next {
 }
 
 impl Signals {
-    pub(super) async fn new(connection: &str, queues: &[String]) -> Self {
+    pub(super) fn new(connection: &str, queues: &[String]) -> Self {
         let keys = [RESTART.to_owned(), ALL_PAUSED.to_owned()]
             .into_iter()
             .chain(queues.iter().map(|queue| paused_key(connection, queue)))
             .collect();
-        let started_with = crate::cache::get::<Value>(RESTART).await.unwrap_or_else(|error| {
-            unreadable(&error);
-            None
-        });
 
         Self {
             queues: queues.to_vec(),
             keys,
-            started_with,
+            started_with: None,
             paused: vec![false; queues.len()],
+        }
+    }
+
+    fn restarted(&mut self, value: Option<Value>) -> bool {
+        match &self.started_with {
+            None => {
+                self.started_with = Some(value);
+                false
+            }
+            // Only a new signal restarts, not one that expired or `cache:clear` removed.
+            Some(started_with) => value.is_some() && value != *started_with,
         }
     }
 
@@ -192,7 +200,7 @@ impl Signals {
         match crate::cache::many::<Value>(&self.keys).await {
             Ok(values) => {
                 let mut values = values.into_iter();
-                if values.next().flatten() != self.started_with {
+                if self.restarted(values.next().flatten()) {
                     return Next::Restart;
                 }
                 let all = values.next().flatten().is_some();
@@ -229,4 +237,46 @@ fn unreadable(error: &Error) {
             "The worker couldn't read the restart signal and paused queues from the cache"
         )
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::Signals;
+
+    #[test]
+    fn clearing_the_restart_signal_does_not_trigger_a_restart() {
+        let mut signals = Signals::new("database", &["default".into()]);
+
+        assert!(!signals.restarted(Some(json!("signal-1"))));
+        assert!(!signals.restarted(Some(json!("signal-1"))));
+        assert!(!signals.restarted(None), "eviction or cache:clear must not restart");
+        assert!(
+            signals.restarted(Some(json!("signal-2"))),
+            "a new signal after cache:clear still restarts"
+        );
+    }
+
+    #[test]
+    fn first_successful_read_sets_the_baseline_without_restarting() {
+        let mut signals = Signals::new("database", &["default".into()]);
+
+        assert!(
+            !signals.restarted(Some(json!("old-signal"))),
+            "a pre-existing signal read after startup cache errors is the baseline"
+        );
+        assert!(!signals.restarted(Some(json!("old-signal"))));
+        assert!(!signals.restarted(None));
+        assert!(signals.restarted(Some(json!("new-signal"))));
+    }
+
+    #[test]
+    fn a_new_signal_restarts_a_worker_that_started_without_one() {
+        let mut signals = Signals::new("database", &["default".into()]);
+
+        assert!(!signals.restarted(None));
+        assert!(!signals.restarted(None));
+        assert!(signals.restarted(Some(json!("signal-1"))));
+    }
 }

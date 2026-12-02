@@ -217,6 +217,14 @@ async fn application(url: impl Into<String>) -> Application {
 }
 
 async fn application_with(url: impl Into<String>, configure: impl FnOnce(&mut Config) + 'static) -> Application {
+    application_with_services(url, configure, |_| {}).await
+}
+
+async fn application_with_services(
+    url: impl Into<String>,
+    configure: impl FnOnce(&mut Config) + 'static,
+    register_services: impl FnOnce(&mut laravel::container::Registrar) + 'static,
+) -> Application {
     let url = url.into();
     let reported = Reported::default();
     let app = Application::configure()
@@ -233,6 +241,7 @@ async fn application_with(url: impl Into<String>, configure: impl FnOnce(&mut Co
         .with_services({
             let reported = reported.clone();
             move |services| {
+                register_services(services);
                 services.instance(Records::default());
                 services.instance(Seen::default());
                 services.instance(Meeting::default());
@@ -1252,6 +1261,133 @@ mod sqlite {
 
         work(&app, "").await.assert_successful();
         assert_eq!(records(&app).await, ["after the restart"]);
+    }
+
+    #[tokio::test]
+    async fn clearing_the_cache_does_not_restart_a_worker_but_a_later_restart_signal_does() {
+        let (_directory, url) = sqlite("queue-restart-cache-clear");
+        let app = application(url).await;
+        app.command("queue:restart").await.assert_successful();
+        dispatch(&app, Hold).await;
+
+        let worker = serve(&app, "--sleep=1");
+        let signals = async {
+            wait_for_reservation(&app, |_| true).await;
+            app.command("cache:clear").await.assert_successful();
+            dispatch(&app, Note("after cache clear".into())).await;
+            app.resolve::<Gate>().await.0.send_replace(true);
+
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while records(&app).await.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("the worker should keep running after cache:clear");
+
+            app.command("queue:restart").await.assert_successful();
+        };
+
+        let (worker, ()) = tokio::join!(worker, signals);
+        worker
+            .assert_successful()
+            .assert_error_output_contains("Hold  ")
+            .assert_error_output_contains("Note  ")
+            .assert_error_output_contains("Restart signal received.");
+        assert_eq!(records(&app).await, ["after cache clear"]);
+    }
+
+    #[tokio::test]
+    async fn recovering_from_a_startup_cache_error_does_not_restart_a_worker() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use laravel::cache::{MemoryStore, Store};
+        use laravel::config::cache::StoreConfig;
+
+        #[derive(Clone, Default)]
+        struct FlakyStore {
+            values: MemoryStore,
+            fail_reads: Arc<AtomicBool>,
+        }
+
+        impl Store for FlakyStore {
+            async fn get(&self, key: &str) -> laravel::Result<Option<String>> {
+                if self.fail_reads.load(Ordering::SeqCst) {
+                    return Err(std::io::Error::other("cache unavailable").into());
+                }
+                self.values.get(key).await
+            }
+            async fn many(&self, keys: &[String]) -> laravel::Result<Vec<Option<String>>> {
+                if self.fail_reads.load(Ordering::SeqCst) {
+                    return Err(std::io::Error::other("cache unavailable").into());
+                }
+                self.values.many(keys).await
+            }
+            async fn put(&self, key: &str, value: String, ttl: Duration) -> laravel::Result<()> {
+                self.values.put(key, value, ttl).await
+            }
+            async fn add(&self, key: &str, value: String, ttl: Duration) -> laravel::Result<bool> {
+                self.values.add(key, value, ttl).await
+            }
+            async fn increment(&self, key: &str, by: i64) -> laravel::Result<Option<i64>> {
+                self.values.increment(key, by).await
+            }
+            async fn forget(&self, key: &str) -> laravel::Result<bool> {
+                self.values.forget(key).await
+            }
+            async fn flush(&self) -> laravel::Result<()> {
+                self.values.flush().await
+            }
+        }
+
+        let (_directory, url) = sqlite("queue-restart-startup-cache-error");
+        let store = FlakyStore::default();
+        let fail_reads = Arc::clone(&store.fail_reads);
+        let app = application_with_services(
+            url,
+            |config| {
+                config.cache.default = "flaky".into();
+                config.cache.add_store("flaky", StoreConfig::custom("flaky"));
+            },
+            move |services| {
+                services.cache().extend("flaky", move |_app, _definition| {
+                    let store = store.clone();
+                    async move { Ok(store) }
+                });
+            },
+        )
+        .await;
+
+        app.command("queue:restart").await.assert_successful();
+        fail_reads.store(true, Ordering::SeqCst);
+        dispatch(&app, Hold).await;
+
+        let worker = serve(&app, "--sleep=1");
+        let signals = async {
+            wait_for_reservation(&app, |_| true).await;
+            fail_reads.store(false, Ordering::SeqCst);
+            dispatch(&app, Note("after cache recovery".into())).await;
+            app.resolve::<Gate>().await.0.send_replace(true);
+
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while records(&app).await.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("recovering with a pre-existing signal should not restart the worker");
+
+            app.command("queue:restart").await.assert_successful();
+        };
+
+        let (worker, ()) = tokio::join!(worker, signals);
+        worker
+            .assert_successful()
+            .assert_error_output_contains("Hold  ")
+            .assert_error_output_contains("Note  ")
+            .assert_error_output_contains("Restart signal received.");
+        assert_eq!(records(&app).await, ["after cache recovery"]);
     }
 
     #[tokio::test]

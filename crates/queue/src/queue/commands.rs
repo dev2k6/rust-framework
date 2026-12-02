@@ -83,7 +83,7 @@ impl Work {
         let mut running = FuturesUnordered::new();
         let mut taken = 0_u64;
         let mut error_wait = None;
-        let mut signals = Signals::new(&connection, &queues).instrument(untraced()).await;
+        let mut signals = Signals::new(&connection, &queues);
         let mut lost = None;
         loop {
             if *stop.borrow()
