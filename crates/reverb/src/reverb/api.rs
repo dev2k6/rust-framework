@@ -19,7 +19,7 @@ use super::channel::Info;
 use crate::crypt::hmac;
 
 /// How far a request's `auth_timestamp` may be from the server's clock, in seconds.
-const SIGNATURE_TOLERANCE: i64 = 600;
+const SIGNATURE_TOLERANCE: u64 = 600;
 
 /// A request whose signature matches its application's secret.
 pub(super) struct Signed {
@@ -79,7 +79,7 @@ fn verify(secret: &str, method: &str, path: &str, query: &BTreeMap<String, Strin
     let recent = query
         .get("auth_timestamp")
         .and_then(|timestamp| timestamp.parse::<i64>().ok())
-        .is_some_and(|timestamp| (now - timestamp).abs() <= SIGNATURE_TOLERANCE);
+        .is_some_and(|timestamp| now.abs_diff(timestamp) <= SIGNATURE_TOLERANCE);
 
     hmac::verify(
         secret.as_bytes(),
@@ -345,10 +345,37 @@ mod tests {
         let query = signed_query("secret", "POST", "/apps/app/events", body, 1_000);
 
         assert!(verify("secret", "POST", "/apps/app/events", &query, body, 1_000));
+        assert!(verify("secret", "POST", "/apps/app/events", &query, body, 400));
         assert!(verify("secret", "POST", "/apps/app/events", &query, body, 1_600));
+        assert!(!verify("secret", "POST", "/apps/app/events", &query, body, 399));
         assert!(!verify("secret", "POST", "/apps/app/events", &query, body, 1_601));
         assert!(!verify("other", "POST", "/apps/app/events", &query, body, 1_000));
         assert!(!verify("secret", "POST", "/apps/app/events", &query, b"{}", 1_000));
         assert!(!verify("secret", "GET", "/apps/app/events", &query, body, 1_000));
+    }
+
+    #[test]
+    fn rejects_extreme_and_wrapping_timestamps_without_overflow() {
+        let body = br#"{"name":"OrderShipped"}"#;
+        let now: i64 = 1_700_000_000;
+
+        for (server_now, timestamp) in [
+            (now, i64::MIN),
+            (now, i64::MAX),
+            (now, now.wrapping_sub(i64::MIN)),
+            (0, i64::MIN),
+            (i64::MIN, i64::MAX),
+            (i64::MAX, i64::MIN),
+        ] {
+            let query = signed_query("secret", "POST", "/apps/app/events", body, timestamp);
+            assert!(!verify("secret", "POST", "/apps/app/events", &query, body, server_now));
+        }
+
+        let unsigned = BTreeMap::from([
+            ("auth_key".to_owned(), "key".to_owned()),
+            ("auth_timestamp".to_owned(), i64::MIN.to_string()),
+            ("auth_signature".to_owned(), "invalid".to_owned()),
+        ]);
+        assert!(!verify("secret", "POST", "/apps/app/events", &unsigned, body, now));
     }
 }
